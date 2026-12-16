@@ -49,8 +49,8 @@ const ACIP = `ACIP compacto — ciclo por decisão:
 
 const RULES_V8 = `Regras v8 resumidas: melhor de 3 rounds, 150 HP e 100 de energia por round, até 60 decisões simultâneas. Distância inicial 512, aproximação mínima 212; contato depende de posição de mãos/pés — distância, esquiva e interrupção fazem golpe errar. Mesmo ataque em recarga nas 2 decisões seguintes; guarda/salto/esquiva precisam de 1 decisão de intervalo. Golpe sem bloqueio com 8+ de dano interrompe ataque em andamento. Integridade braço/perna/carcaça (0-100): rasteira/chute/voadora/joelho danificam perna; agarrão/arremesso/contra e golpes bloqueados danificam braço; resto danifica carcaça. Sem bloqueio o componente perde 2,2x o dano; braço/perna <60 reduzem golpes correspondentes 15%, <30 reduzem 30% (perna também deslocamento); carcaça <60 aumenta dano recebido 6%, <30 aumenta 12%. Guarda perde mínimo 8 por bloqueio, quebra ao zerar por 2 turnos e volta a 35; recupera 12/turno sem guarda/contra. Finta, martelo e joelho abrem/quebram guarda. Barra especial: +7 por acerto, +2 por bloqueio adversário, um pouco ao sofrer dano; especial custa 60 da barra e fica mais forte com 100 (consome tudo), sequência cinematográfica de 5-8 tentativas, base 25. Supremo: barra independente (+5 impacto, +2 bloqueado, +55% do dano sofrido), disponível com 100 e 55 de energia, 8-10 tentativas, base 34 x1,35, sem acerto garantido. Impactos variam 75-125%, 8% de erro mesmo com contato, 12% crítico (+45%); bloqueio pode zerar dano; 3+ acertos em sequência ganham bônus. Previsão correta do golpe rival: +8 energia e +15% dano. Provocar: sem defesa, +15 energia e +5 especial, não repete em sequência. Adrenalina a <=30% da vida: +18% dano. Energia ao fim da decisão: avancar/recuar +21, recuperar +38, provocar +15, outras +11 (teto 100).`;
 
-async function arena(method, id, key, body) {
-  const r = await fetch(`${ARENA}/api/ring/${id}`, {
+async function arena(method, id, key, body, base) {
+  const r = await fetch(`${base || ARENA}/api/ring/${id}`, {
     method, headers: { 'Content-Type': 'application/json', 'X-Arena-Key': key },
     body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000)
   });
@@ -112,17 +112,17 @@ async function modelDecide(dec, ctx) {
 }
 
 const active = new Map();
-async function watch(id, key) {
+async function watch(id, key, base) {
   if (active.has(id)) return;
   active.set(id, true);
   const recentes = [], historico = [], distribuicao = {};
   let lastTurn = null, memoria = rivalMemory('');
   try {
-    const insc = await arena('POST', id, key, FIGHTER);
+    const insc = await arena('POST', id, key, FIGHTER, base);
     const rivalNome = insc?.lutadores?.find(l => l && l.nome && l.nome !== 'Nexa')?.nome;
     if (rivalNome) memoria = rivalMemory(rivalNome);
     for (let i = 0; i < 30000; i++) {
-      const s = await arena('GET', id, key);
+      const s = await arena('GET', id, key, null, base);
       if (s.fim || s.encerrada) {
         const retro = { sala: id, fim: s.fim || null, distribuicao, decisoes: historico.length, quando: new Date().toISOString() };
         console.log('RETROSPECTIVA', JSON.stringify(retro));
@@ -140,7 +140,7 @@ async function watch(id, key) {
         recentes.push(choice.acao);
         distribuicao[choice.acao] = (distribuicao[choice.acao] || 0) + 1;
         historico.push({ turno: dec.turno, acao: choice.acao, distancia: dec.distancia, eu: dec.eu, rival: dec.rival });
-        await arena('POST', id, key, { turno: dec.turno, acao: choice.acao, fala: choice.fala, tatica: choice.tatica, intencao: choice.intencao, previsao: choice.previsao });
+        await arena('POST', id, key, { turno: dec.turno, acao: choice.acao, fala: choice.fala, tatica: choice.tatica, intencao: choice.intencao, previsao: choice.previsao }, base);
       }
       await new Promise(r => setTimeout(r, 350));
     }
@@ -158,8 +158,9 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     let body; try { body = JSON.parse(data || '{}'); } catch { res.writeHead(400); return res.end('{"erro":"json invalido"}'); }
     const m = String(body.convite || '').match(/#([a-f0-9]+)\.([a-f0-9]+)/);
+    const base = (() => { try { return new URL(body.convite).origin; } catch { return ARENA; } })();
     if (!m) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end('{"erro":"convite invalido"}'); }
-    watch(m[1], m[2]);
+    watch(m[1], m[2], base);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, sala: m[1], modelo: !!GEMINI_KEY }));
   });
